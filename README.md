@@ -180,6 +180,20 @@ It handles:
 ### - lines that are too long are rejected cleanly
 ### - Ctrl-D exits the shell
 
+### Networking (in progress)
+
+Custom application protocol (based of IRC):
+
+![Application Protocol](media/tokeniser_fsm.png)
+
+It handles:
+
+* @vote [command]
+* @handoff [name]
+* @takeback
+* @xray
+* @users
+* @whois [name]
+
 ### - TODO: Multiple redirection
 ### - TODO: Command history
-### - TODO: Networking
