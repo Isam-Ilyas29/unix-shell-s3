@@ -80,7 +80,7 @@ void child(char* argv[])
 {
     execvp(argv[0], argv);
     perror(argv[0]); // Unrecognised command
-    exit(1);
+    _exit(1);
 }
 
 void child_with_input_redirect(char* argv[], char file[])
@@ -90,7 +90,7 @@ void child_with_input_redirect(char* argv[], char file[])
     if (fd == -1)
     {
         perror("open");
-        exit(1);
+        _exit(1);
     }
 
     dup2(fd, STDIN_FILENO);
@@ -113,7 +113,7 @@ void child_with_output_redirect(char* argv[], char file[], bool append)
     if (fd == -1)
     {
         perror("open");
-        exit(1);
+        _exit(1);
     }
 
     dup2(fd, STDOUT_FILENO);
