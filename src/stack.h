@@ -16,6 +16,7 @@ typedef struct Stack {
 } Stack;
 
 
+// Potentially change bool to int to match C-style system programming (not important currently)
 bool stack_is_empty(const Stack* s);
 int stack_size(const Stack* s);
 

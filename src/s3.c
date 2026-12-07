@@ -1,6 +1,7 @@
 #include "s3.h"
 
 #include "stack.h"
+#include "network.h"
 
 
 /// Builds a NULL-terminated argv from a token object
@@ -264,6 +265,16 @@ void run_command(Token* tokens, int length, char lwd[])
     if (is_cd(tokens, length))
     {
         run_cd(tokens, length, lwd);
+    }
+    ///host
+    else if (is_host(tokens, length))
+    {
+        run_host(tokens, length, lwd);
+    }
+    ///join
+    else if (is_join(tokens, length))
+    {
+        run_join(tokens, length, lwd);
     }
     ///Basic, redirected, piped
     else
