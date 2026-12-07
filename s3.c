@@ -1,10 +1,23 @@
 #include "s3.h"
 
+
+/// Builds a NULL-terminated argv from a token object
+void tokens_to_argv(Token* tokens, int length, char *argv[])
+{
+    int n = 0;
+    while (n < length && n < MAX_ARGS - 1)
+    {
+        argv[n] = tokens[n].token;
+        n++;
+    }
+    argv[n] = NULL;
+}
+
 /// Simple for now, but will be expanded in a following section
 void construct_shell_prompt(char shell_prompt[])
 {
     char cwd[MAX_PROMPT_LEN-7];
-    getcwd(cwd, MAX_PROMPT_LEN-6);
+    getcwd(cwd, sizeof(cwd));
     snprintf(shell_prompt, MAX_PROMPT_LEN, "[%s s3]$ ", cwd);
 }
 
@@ -14,15 +27,31 @@ void read_command_line(char line[], char lwd[])
     char shell_prompt[MAX_PROMPT_LEN];
     construct_shell_prompt(shell_prompt);
     printf("%s", shell_prompt);
+    fflush(stdout); /// Imediately write to terminal
 
-    /// See man page of fgets(...)
     if (fgets(line, MAX_LINE, stdin) == NULL)
     {
+        /// Escape on Ctrl-D
+        if (feof(stdin))
+        {
+            exit(0);
+        }
         perror("fgets failed");
         exit(1);
     }
+
     /// Remove newline (enter)
-    line[strlen(line) - 1] = '\0';
+    size_t len = strlen(line);
+    if (len > 0 && line[len - 1] == '\n') {
+        line[len - 1] = '\0';
+    } else {
+        fprintf(stderr, "s3: line too long\n");
+
+        /// Throw away "extra" characters
+        int c;
+        while ((c = getchar()) != '\n' && c != EOF);
+        line[0] = '\0';
+    }
 }
 
 void parse_command(char line[], char *args[], int *argsc)
@@ -45,19 +74,14 @@ void parse_command(char line[], char *args[], int *argsc)
 }
 
 /// Launch related functions
-void child(char *args[], int argsc)
+void child(char* argv[])
 {
-    /// Implement this function:
-
-    /// Use execvp to load the binary
-    /// of the command specified in args[ARG_PROGNAME].
-    /// For reference, see the code in lecture 3.
-    execvp(args[0], args);
-    perror(args[0]); // Unrecognised command
+    execvp(argv[0], argv);
+    perror(argv[0]); // Unrecognised command
     exit(1);
 }
 
-void child_with_input_redirect(char *args[], int argsc, char file[])
+void child_with_input_redirect(char* argv[], char file[])
 {
     int fd = open(file, O_RDONLY);
 
@@ -69,11 +93,10 @@ void child_with_input_redirect(char *args[], int argsc, char file[])
 
     dup2(fd, STDIN_FILENO);
     close(fd);
-    execvp(args[0], args);
-    perror(args[0]); // Unrecognised command
-    exit(1);
+    child(argv);
 }
-void child_with_output_redirect(char *args[], int argsc, char file[], bool append)
+
+void child_with_output_redirect(char* argv[], char file[], bool append)
 {   
     int fd;
     if (append)
@@ -93,12 +116,10 @@ void child_with_output_redirect(char *args[], int argsc, char file[], bool appen
 
     dup2(fd, STDOUT_FILENO);
     close(fd);
-    execvp(args[0], args);
-    perror(args[0]); // Unrecognised command
-    exit(1);
+    child(argv);
 }
 
-void launch_program(char *args[], int argsc)
+void launch_program(Token* tokens, int length)
 {
     /// Implement this function:
 
@@ -111,7 +132,7 @@ void launch_program(char *args[], int argsc)
     /// so that the shell, not the child process,
     /// exits.
 
-    if (argsc > 0 && strcmp(args[0], "exit") == 0)
+    if (length > 0 && strcmp(tokens[0].token, "exit") == 0)
     {
         exit(0);
     }
@@ -126,7 +147,9 @@ void launch_program(char *args[], int argsc)
     else if (rc == 0)
     {
         // Child
-        child(args, argsc);
+        char* argv[MAX_ARGS];
+        tokens_to_argv(tokens, length, argv);
+        child(argv);
     }
     else
     {
@@ -135,22 +158,22 @@ void launch_program(char *args[], int argsc)
 }
 
 ///
-bool command_with_redirection(char line[])
+bool command_with_redirection(Token* tokens, int length)
 {
-    for (int i = 0; i < strlen(line); ++i)
+    for (int i = 0; i < length; ++i)
     {
-        if (line[i] == '>' || line[i] == '<')
+        if (tokens[i].type == TOKEN_OP && (strcmp(tokens[i].token, "<") == 0 || strcmp(tokens[i].token, ">") == 0 || strcmp(tokens[i].token, ">>") == 0))
         {
-            return 1;
+            return true;
         }
     }
-    return 0;
+    return false;
 }
 
 ///
-void launch_program_with_redirection(char *args[], int argsc)
+void launch_program_with_redirection(Token* tokens, int length)
 {
-    if (argsc > 0 && strcmp(args[0], "exit") == 0)
+    if (length > 0 && strcmp(tokens[0].token, "exit") == 0)
     {
         exit(0);
     }
@@ -165,29 +188,30 @@ void launch_program_with_redirection(char *args[], int argsc)
     else if (rc == 0)
     {
         // Child
-        // store first and second half then pass
-        for (int i = 0; i < argsc; ++i)
-        {
-            if (strcmp(args[i], "<") == 0)
+        char* argv[MAX_ARGS];
+        for (int i = 0; i < length; ++i)
+        {   
+            if (tokens[i].type == TOKEN_OP && strcmp(tokens[i].token, "<") == 0)
             {
-                char *file = args[i + 1];
-                args[i] = NULL;
-                child_with_input_redirect(args, i, file);
+                char *file = tokens[i + 1].token;
+                tokens_to_argv(tokens, i, argv);
+                child_with_input_redirect(argv, file);
             }
-            else if (strcmp(args[i], ">") == 0)
+            else if (tokens[i].type == TOKEN_OP && strcmp(tokens[i].token, ">") == 0)
             {   
-                char *file = args[i + 1];
-                args[i] = NULL;
-                child_with_output_redirect(args, i, file, false);
+                char *file = tokens[i + 1].token;
+                tokens_to_argv(tokens, i, argv);
+                child_with_output_redirect(argv, file, false);
             }
-            else if (strcmp(args[i], ">>") == 0)
+            else if (tokens[i].type == TOKEN_OP && strcmp(tokens[i].token, ">>") == 0)
             {
-                char *file = args[i + 1];
-                args[i] = NULL;
-                child_with_output_redirect(args, i, file, true);
+                char *file = tokens[i + 1].token;
+                tokens_to_argv(tokens, i, argv);
+                child_with_output_redirect(argv, file, true);
             }
         }
-        child(args, argsc);
+        tokens_to_argv(tokens, length, argv);
+        child(argv);
     }
     else
     {
@@ -200,29 +224,26 @@ void init_lwd(char lwd[])
     getcwd(lwd, MAX_PROMPT_LEN-6);
 }
 
-bool is_cd(char line[])
+bool is_cd(Token* tokens, int length)
 {
-    int i = 0;
-    while (line[i] == ' ') i++;
-    if (line[i] == 'c' && line[i+1] == 'd' && (line[i+2] == ' ' || line[i+2] == '\0')) return true;
-    return false;
+    return length > 0 && tokens[0].type == TOKEN_WORD && strcmp(tokens[0].token, "cd") == 0;
 }
 
-void run_cd(char *args[], int argsc, char lwd[])
+void run_cd(Token* tokens, int length, char lwd[])
 {
     char* target;
 
-    if (argsc == 1)
+    if (length == 1)
     {
         target = getenv("HOME");
     }
-    else if (argsc == 2 && strcmp(args[1], "-") == 0)
+    else if (length == 2 && strcmp(tokens[1].token, "-") == 0)
     {
         target = lwd;
     }
-    else if (argsc == 2)
+    else if (length == 2)
     {
-        target = args[1];
+        target = tokens[1].token;
     }
     else
     {
@@ -231,7 +252,7 @@ void run_cd(char *args[], int argsc, char lwd[])
     }
 
     char prev[MAX_PROMPT_LEN-6];
-    getcwd(prev, MAX_PROMPT_LEN-6); // TODO: why is this line necessary?
+    getcwd(prev, sizeof(prev));
 
     if (chdir(target) == -1)
     {
@@ -242,3 +263,6 @@ void run_cd(char *args[], int argsc, char lwd[])
         strcpy(lwd, prev);
     }
 }
+
+///
+

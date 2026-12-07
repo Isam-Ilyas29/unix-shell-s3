@@ -1,7 +1,7 @@
 #include "s3.h"
 
-int main(int argc, char *argv[]){
 
+int main(int argc, char *argv[]){
     ///Stores the command line input
     char line[MAX_LINE];
 
@@ -20,20 +20,28 @@ int main(int argc, char *argv[]){
     while (1) {
         read_command_line(line, lwd); ///Notice the additional parameter (required for prompt construction)
 
-        if (is_cd(line)) {
-            parse_command(line, args, &argsc);
-            run_cd(args, argsc, lwd);
+        int length = strlen(line);
+        if (length == 0) continue; ///No need to waste computation tokenising
+        Token tokens[length];
+        int token_count = tokenise(tokens, line, length);
+        if (token_count <= 0)
+        {
+            fprintf(stderr, "tokenise");
+            continue;
         }
-        else if (command_with_redirection(line)) {
-            ///Command with redirection
-            parse_command(line, args, &argsc);
-            launch_program_with_redirection(args, argsc);
+
+        ///cd
+        if (is_cd(tokens, token_count)) {
+            run_cd(tokens, token_count, lwd);
+        }
+        ///Command with redirection
+        else if (command_with_redirection(tokens, token_count)) {
+            launch_program_with_redirection(tokens, token_count);
             reap();
         }
+        ///Basic command
         else {
-            ///Basic command
-            parse_command(line, args, &argsc);
-            launch_program(args, argsc);
+            launch_program(tokens, token_count);
             reap();
         }
     }
