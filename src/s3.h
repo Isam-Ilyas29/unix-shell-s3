@@ -51,20 +51,26 @@ void child(char* argv[]);
 void child_with_input_redirect(char* argv[], char file[]);
 void child_with_output_redirect(char* argv[], char file[], bool append);
 
-///Program launching functions (add more as appropriate)
+///Program launching functions
 void run_segment(Token* tokens, int length, int in_fd, int out_fd);
 void launch_program(Token* tokens, int length);
-
-///Redirection functions
-bool valid_redirects(Token* tokens, int length);
+void run_command(Token* tokens, int length, char lwd[]);
+void launch_batch(Token* tokens, int length, char lwd[]);
 
 ///Change directory functions
 void init_lwd(char lwd[]);
 bool is_cd(Token* tokens, int length);
 void run_cd(Token* tokens, int length, char lwd[]);
 
+///Redirection functions
+bool valid_redirects(Token* tokens, int length);
+
 ///Pipe functions
 bool command_with_pipe(Token* tokens, int length);
 bool valid_pipes(Token* tokens, int length);
+
+///Batched functions
+bool command_with_semicolon(Token* tokens, int length);
+bool valid_semicolons(Token* tokens, int length);
 
 #endif

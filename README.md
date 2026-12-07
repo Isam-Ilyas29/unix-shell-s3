@@ -121,7 +121,16 @@ Pipes are connected before redirection, so a redirect in the middle of a pipelin
 
 ## 5. Batched commands
 
-TODO
+Commands separated by `;` run one after another. Each one runs even if the previous one failed.
+
+* `launch_batch()` splits the tokens on `;` and runs each command in order
+* `run_command()` runs one command, either `cd` in the shell or anything else through `launch_program()`
+* `valid_semicolons()` rejects lines like `; ls` or `ls ;; pwd` (a trailing `;` is allowed)
+
+```bash
+[/home/user s3]$ mkdir results ; cat txt/phrases.txt | sort | tac > results/rev_sort_phr.txt ; echo "Processing complete."
+[/home/user s3]$ cd txt ; ls ; cd -
+```
 
 ---
 

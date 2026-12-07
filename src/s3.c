@@ -255,6 +255,56 @@ void launch_program(Token* tokens, int length)
     }
 }
 
+/// Runs one command of a batch
+void run_command(Token* tokens, int length, char lwd[])
+{
+    ///cd
+    if (is_cd(tokens, length))
+    {
+        run_cd(tokens, length, lwd);
+    }
+    ///Basic, redirected, piped
+    else
+    {
+        launch_program(tokens, length);
+    }
+}
+
+/// Launches batched commands (separated by ';')
+void launch_batch(Token* tokens, int length, char lwd[])
+{
+    if (!valid_semicolons(tokens, length))
+    {
+        fprintf(stderr, "s3: semicolon syntax error\n");
+        return;
+    }
+
+    /// Index of first token of the command
+    int start_token_index = 0;
+
+    for (int i = 0; i <= length; ++i)
+    {
+        /// Loop until end of line or ';' (this denotes a command)
+        /// Use less than equal to so a command without a semicolon can still be executed
+        if (i != length && !command_with_semicolon(&tokens[i], 1))
+        {
+            continue;
+        }
+
+        /// We have now reached the end of a command
+        Token* command = &tokens[start_token_index];
+        int command_length = i - start_token_index;
+
+        /// Skip empty command, ';'
+        if (command_length > 0)
+        {
+            run_command(command, command_length, lwd);
+        }
+
+        start_token_index = i + 1;
+    }
+}
+
 void init_lwd(char lwd[])
 {
     getcwd(lwd, MAX_PROMPT_LEN-6);
@@ -300,6 +350,23 @@ void run_cd(Token* tokens, int length, char lwd[])
     }
 }
 
+///Redirection functions
+bool valid_redirects(Token* tokens, int length)
+{
+    for (int i = 0; i < length; ++i)
+    {
+        if (tokens[i].type == TOKEN_OP && (strcmp(tokens[i].token, "<") == 0 || strcmp(tokens[i].token, ">") == 0 || strcmp(tokens[i].token, ">>") == 0))
+        {
+            /// Ensures redirection is followed by a file
+            if (i == length - 1 || tokens[i + 1].type == TOKEN_OP)
+            {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 ///Pipe functions
 bool command_with_pipe(Token* tokens, int length)
 {
@@ -329,14 +396,28 @@ bool valid_pipes(Token* tokens, int length)
     return true;
 }
 
-bool valid_redirects(Token* tokens, int length)
+
+///Batched functions
+bool command_with_semicolon(Token* tokens, int length)
 {
     for (int i = 0; i < length; ++i)
     {
-        if (tokens[i].type == TOKEN_OP && (strcmp(tokens[i].token, "<") == 0 || strcmp(tokens[i].token, ">") == 0 || strcmp(tokens[i].token, ">>") == 0))
+        if (tokens[i].type == TOKEN_OP && strcmp(tokens[i].token, ";") == 0)
         {
-            /// Ensures redirection is followed by a file
-            if (i == length - 1 || tokens[i + 1].type == TOKEN_OP)
+            return true;
+        }
+    }
+    return false;
+}
+
+bool valid_semicolons(Token* tokens, int length)
+{
+    for (int i = 0; i < length; ++i)
+    {
+        if (command_with_semicolon(&tokens[i], 1))
+        {
+            /// Checks "; foo", "foo ;; bar"
+            if (i == 0 || (i != length - 1 && command_with_semicolon(&tokens[i + 1], 1)))
             {
                 return false;
             }
