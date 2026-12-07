@@ -132,19 +132,34 @@ Commands separated by `;` run one after another. Each one runs even if the previ
 [/home/user s3]$ cd txt ; ls ; cd -
 ```
 
----
-
 ## 6. Subshells
 
-TODO
+Commands in `( )` run in a child process, so changes inside them (like `cd`) don't affect the main shell.
+
+* `launch_batch()` checks every `(` has a matching `)` before anything runs, using a stack (`stack.h`)
+* `;` inside brackets belongs to the subshell, so the batch only splits on `;` outside them
+* `run_subshell()` forks a child, which runs the commands inside the brackets through `launch_batch()`
+* the child exits with `_exit()` so it doesn't disturb the parent's stdin
+* lines like `(ls`, `()` or `(ls) pwd` are rejected
+
+```bash
+[/home/user s3]$ (cd txt ; ls) ; pwd
+phrases.txt
+/home/user
+```
 
 ---
 
 ## 7. Nested subshells
 
-TODO
+Nesting needs no extra code. The inside of a subshell is just another batch, so a `(` inside it goes back through `run_subshell()` and gets its own child process.
 
----
+```bash
+[/home/user s3]$ (cd txt ; (cd .. ; pwd) ; pwd) ; pwd
+/home/user
+/home/user/txt
+/home/user
+```
 
 ## Extensions
 
@@ -164,3 +179,7 @@ It handles:
 ### - syntax checks for pipes and redirection
 ### - lines that are too long are rejected cleanly
 ### - Ctrl-D exits the shell
+
+### - TODO: Multiple redirection
+### - TODO: Command history
+### - TODO: Networking

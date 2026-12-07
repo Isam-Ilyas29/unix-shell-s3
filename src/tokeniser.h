@@ -1,3 +1,6 @@
+#ifndef _TOKENISER_H_
+#define _TOKENISER_H_
+
 #include <stddef.h>
 #include <stdbool.h>
 #include <string.h>
@@ -38,3 +41,5 @@ typedef struct
 } Token;
 
 int tokenise(Token* tokens, char line[], int length);
+
+#endif

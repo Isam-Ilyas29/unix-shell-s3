@@ -1,5 +1,7 @@
 #include "s3.h"
 
+#include "stack.h"
+
 
 /// Builds a NULL-terminated argv from a token object
 void tokens_to_argv(Token* tokens, int length, char *argv[])
@@ -270,6 +272,38 @@ void run_command(Token* tokens, int length, char lwd[])
     }
 }
 
+/// Runs subshell in a child process so nothing inside affects parent shell (e.g cd)
+void run_subshell(Token* tokens, int length, char lwd[])
+{
+    /// Ensures subshell ends with parenthesis
+    if (!(tokens[length - 1].type == TOKEN_OP && strcmp(tokens[length - 1].token, ")") == 0))
+    {
+        fprintf(stderr, "s3: subshell syntax error\n");
+        return;
+    }
+
+    int rc = fork();
+    if (rc < 0)
+    {
+        fprintf(stderr, "fork failed\n");
+        exit(1);
+    }
+    else if (rc == 0)
+    {
+        /// Child
+        /// The inside is just another batch
+        launch_batch(&tokens[1], length - 2, lwd);
+
+        fflush(stdout);
+        _exit(0); /// _exit avoids exit() messing with shared stdin when reading from a file
+    }
+    else
+    {
+        // Parent
+        reap();
+    }
+}
+
 /// Launches batched commands (separated by ';')
 void launch_batch(Token* tokens, int length, char lwd[])
 {
@@ -279,14 +313,57 @@ void launch_batch(Token* tokens, int length, char lwd[])
         return;
     }
 
+    /// Stack holds parenthesis
+    Stack parenthesis_stack = STACK_INIT;
+    Token* open;
+
+    /// Ensure parenthesis match (syntax validation)
+    for (int i = 0; i < length; ++i)
+    {
+        if (tokens[i].type == TOKEN_OP && strcmp(tokens[i].token, "(") == 0)
+        {
+            if (!stack_push(&parenthesis_stack, &tokens[i]))
+            {
+                fprintf(stderr, "s3: subshell nested too deep\n");
+                return;
+            }
+        }
+        else if (tokens[i].type == TOKEN_OP && strcmp(tokens[i].token, ")") == 0)
+        {
+            /// Checks "foo)" and "()"
+            if (!stack_pop(&parenthesis_stack, &open) || open == &tokens[i - 1])
+            {
+                fprintf(stderr, "s3: subshell syntax error\n");
+                return;
+            }
+        }
+    }
+
+    /// Checks "(foo"
+    if (!stack_is_empty(&parenthesis_stack))
+    {
+        fprintf(stderr, "s3: subshell syntax error\n");
+        return;
+    }
+
     /// Index of first token of the command
     int start_token_index = 0;
 
     for (int i = 0; i <= length; ++i)
     {
-        /// Loop until end of line or ';' (this denotes a command)
+        /// Track whether we are inside a subshell (command splitting)
+        if (i != length && tokens[i].type == TOKEN_OP && strcmp(tokens[i].token, "(") == 0)
+        {
+            stack_push(&parenthesis_stack, &tokens[i]);
+        }
+        else if (i != length && tokens[i].type == TOKEN_OP && strcmp(tokens[i].token, ")") == 0)
+        {
+            stack_pop(&parenthesis_stack, &open);
+        }
+
+        /// Loop until end of line or a ';' outside a subshell (this denotes a command)
         /// Use less than equal to so a command without a semicolon can still be executed
-        if (i != length && !command_with_semicolon(&tokens[i], 1))
+        if (i != length && !(stack_is_empty(&parenthesis_stack) && command_with_semicolon(&tokens[i], 1)))
         {
             continue;
         }
@@ -296,7 +373,11 @@ void launch_batch(Token* tokens, int length, char lwd[])
         int command_length = i - start_token_index;
 
         /// Skip empty command, ';'
-        if (command_length > 0)
+        if (command_length > 0 && command[0].type == TOKEN_OP && strcmp(command[0].token, "(") == 0)
+        {
+            run_subshell(command, command_length, lwd);
+        }
+        else if (command_length > 0)
         {
             run_command(command, command_length, lwd);
         }

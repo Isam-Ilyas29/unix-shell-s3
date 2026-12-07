@@ -55,6 +55,7 @@ void child_with_output_redirect(char* argv[], char file[], bool append);
 void run_segment(Token* tokens, int length, int in_fd, int out_fd);
 void launch_program(Token* tokens, int length);
 void run_command(Token* tokens, int length, char lwd[]);
+void run_subshell(Token* tokens, int length, char lwd[]);
 void launch_batch(Token* tokens, int length, char lwd[]);
 
 ///Change directory functions
