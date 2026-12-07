@@ -184,7 +184,7 @@ It handles:
 
 Custom application protocol (based of IRC):
 
-![Application Protocol](media/tokeniser_fsm.png)
+![Application Protocol](media/application_protocol.png)
 
 It handles:
 
