@@ -1,7 +1,7 @@
 all:
-	gcc *.c -o s3
-	./s3
+	mkdir -p build
+	gcc src/*.c -o build/s3
+	./build/s3
 
 clean:
-	rm -f s3
-	
+	rm -rf build
