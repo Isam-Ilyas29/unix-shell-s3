@@ -38,6 +38,8 @@ bool session_is_op(const char* nick);
 int session_transfer_op(const char* nick);
 void session_get_op(char* out);
 
+int session_get_colour(const char* nick);
+
 int session_get_count();
 
 void session_end(void);

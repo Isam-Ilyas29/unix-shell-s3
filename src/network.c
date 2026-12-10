@@ -3,6 +3,8 @@
 #include "protocol.h"
 #include "session.h"
 #include "s3.h"
+#include "vote.h"
+#include "dryrun.h"
 
 #include <pthread.h>
 #include <ctype.h>
@@ -16,22 +18,22 @@ static FILE* cmd_in;
 
 static char host_nick[16];
 
-static int handoff(const char* nick)
+// Local helpers
+static void host_clear()
 {
-    if (session_transfer_op(nick) == -1)
-    {
-        return -1;
-    }
-
-    char msg[32];
-    snprintf(msg, sizeof(msg), "OP %s\n", nick);
-    session_broadcast(msg);
-    fprintf(cmd_out, "%s is now op\n", nick);
-
-    return 0;
+    fprintf(cmd_out, "\r\033[K");
 }
 
-// Local helpers
+static void host_prompt()
+{
+    char dir[MAX_LINE];
+    getcwd(dir, sizeof(dir));
+
+    host_clear();
+    fprintf(cmd_out, "[\033[%dm%s\033[0m - %s]$ ", session_get_colour(host_nick), host_nick, dir);
+    fflush(cmd_out);
+}
+
 static bool is_valid_nick(const char* nick)
 {
     size_t n = strlen(nick);
@@ -48,6 +50,41 @@ static bool is_valid_nick(const char* nick)
         }
     }
     return true;
+}
+
+// Handoff helper
+static int handoff(const char* nick)
+{
+    if (session_transfer_op(nick) == -1)
+    {
+        return -1;
+    }
+
+    char msg[32];
+    snprintf(msg, sizeof(msg), "OP %s\n", nick);
+    session_broadcast(msg);
+    host_clear();
+    fprintf(cmd_out, "* \033[%dm%s\033[0m is now op\n", session_get_colour(nick), nick);
+    host_prompt();
+
+    return 0;
+}
+
+// Voting helpers
+static void announce_vote()
+{
+    int id, yes, no, need, secs;
+    char cmd[MAX_LINE];
+    char msg[MAX_LINE + 64];
+
+    if (vote_status(&id, &yes, &no, &need, &secs, cmd))
+    {
+        snprintf(msg, sizeof(msg), "POLL %d %d %d %d %d :%s\n", id, yes, no, need, secs, cmd);
+        session_broadcast(msg);
+        host_clear();
+        print_poll(cmd_out, yes, no, need, secs, cmd);
+        host_prompt();
+    }
 }
 
 // One per user connected to host (read -> action)
@@ -98,7 +135,15 @@ static void* host_reader_thread(void* arg)
 
                 snprintf(reply, sizeof(reply), ":%s JOIN %d\n", user->nick, user->colour);
                 session_broadcast(reply);
-                fprintf(cmd_out, "%s joined\n", user->nick);
+                host_clear();
+                fprintf(cmd_out, "* \033[%dm%s\033[0m joined\n", user->colour, user->nick);
+                host_prompt();
+
+                // Share shared directory for their prompt
+                char dir[MAX_LINE];
+                getcwd(dir, sizeof(dir));
+                snprintf(reply, sizeof(reply), "DIR :%.1000s\n", dir);
+                send_msg(user->fd, reply);
             }
         }
         else if (user->nick[0] == '\0')
@@ -125,7 +170,7 @@ static void* host_reader_thread(void* arg)
             {
                 send_msg(user->fd, "CMD_REJECTED 0\n");
             }
-            else if ((id = circular_queue_push(user->nick, msg.parameters[0])) == -1)
+            else if ((id = circular_queue_push(user->nick, msg.parameters[0], false)) == -1)
             {
                 send_msg(user->fd, "CMD_REJECTED 0\n");
             }
@@ -152,6 +197,32 @@ static void* host_reader_thread(void* arg)
         {
             send_msg(user->fd, "ERR_NOTOP\n");
         }
+        // Propose vote
+        else if (strcmp(msg.command, "POLL") == 0 && msg.parameter_count > 0)
+        {
+            int id;
+            if ((id = circular_queue_push(user->nick, msg.parameters[0], true)) == -1)
+            {
+                send_msg(user->fd, "CMD_REJECTED 0\n");
+            }
+            else
+            {
+                snprintf(reply, sizeof(reply), "CMD_ACCEPTED %d\n", id);
+                send_msg(user->fd, reply);
+            }
+        }
+        // Cast vote
+        else if (strcmp(msg.command, "VOTE") == 0 && msg.parameter_count > 0)
+        {
+            if (vote_cast(user->nick, msg.parameters[0][0] == 'y') == -1)
+            {
+                send_msg(user->fd, "ERR_NOSUCHPOLL\n");
+            }
+            else
+            {
+                announce_vote();
+            }
+        }
         // Leave
         else if (strcmp(msg.command, "QUIT") == 0)
         {
@@ -171,7 +242,9 @@ static void* host_reader_thread(void* arg)
     {
         snprintf(reply, sizeof(reply), ":%s PART :left\n", user->nick);
         session_broadcast(reply);
-        fprintf(cmd_out, "%s left\n", user->nick);
+        host_clear();
+        fprintf(cmd_out, "* \033[%dm%s\033[0m left\n", user->colour, user->nick);
+        host_prompt();
     }
 
     // OP left so the seat goes back to the host
@@ -230,8 +303,8 @@ static void* host_input_thread(void* arg)
     char* nick = (char*)arg;
     char line[MAX_LINE];
 
-    fprintf(cmd_out, "[%s]> ", nick); // Note: we are printing to our command output file now (not stdout)
-    fflush(cmd_out);
+    // Note: we are printing to our command output file now (not stdout)
+    host_prompt();
 
     while (fgets(line, sizeof(line), cmd_in) != NULL)
     {
@@ -240,6 +313,26 @@ static void* host_input_thread(void* arg)
         if (strcmp(line, "exit") == 0)
         {
             break;
+        }
+        // Host proposes a vote (doesn't need to be op)
+        else if (strncmp(line, "@vote ", 6) == 0)
+        {
+            if (circular_queue_push(nick, line + 6, true) == -1)
+            {
+                fprintf(cmd_out, "command queue full\n");
+            }
+        }
+        // Host votes on the open vote
+        else if (strcmp(line, "@yes") == 0 || strcmp(line, "@no") == 0)
+        {
+            if (vote_cast(nick, line[1] == 'y') == -1)
+            {
+                fprintf(cmd_out, "no vote open (or already voted)\n");
+            }
+            else
+            {
+                announce_vote();
+            }
         }
         // Host takes the seat back at any time
         else if (strcmp(line, "@takeback") == 0)
@@ -262,13 +355,12 @@ static void* host_input_thread(void* arg)
         {
             fprintf(cmd_out, "not op\n");
         }
-        else if (line[0] != '\0' && circular_queue_push(nick, line) == -1)
+        else if (line[0] != '\0' && circular_queue_push(nick, line, false) == -1)
         {
             fprintf(cmd_out, "command queue full\n");
         }
 
-        fprintf(cmd_out, "[%s]> ", nick);
-        fflush(cmd_out);
+        host_prompt();
     }
 
     // Ctrl-d
@@ -280,6 +372,35 @@ static void* host_input_thread(void* arg)
 
     circular_queue_end(); // Wakes the executor so the session ends
     return NULL;
+}
+
+// Responsible for controlling polls
+static bool run_vote(Command* cmd)
+{
+    char msg[MAX_LINE];
+
+    vote_open(cmd->ID, cmd->data, cmd->nick, session_get_count());
+    announce_vote();
+
+    // Show dryrun impact for rm or mv (WIP)
+    char impact[64];
+    if (dryrun(cmd->data, impact))
+    {
+        snprintf(msg, sizeof(msg), "NOTICE :%s\n", impact);
+        session_broadcast(msg);
+        host_clear();
+        fprintf(cmd_out, "\033[33m! %s\033[0m\n", impact);
+        host_prompt();
+    }
+
+    bool passed = vote_wait();
+
+    snprintf(msg, sizeof(msg), "NOTICE :vote %d %s\n", cmd->ID, passed ? "passed" : "rejected");
+    session_broadcast(msg);
+    host_clear();
+    print_vote_result(cmd_out, passed);
+    host_prompt();
+    return passed;
 }
 
 void run_host(Token* tokens, int length, char lwd[])
@@ -324,9 +445,21 @@ void run_host(Token* tokens, int length, char lwd[])
 
     while (circular_queue_pop(&cmd) == 0)
     {
+        // Voting logic
+        if (cmd.is_vote && !run_vote(&cmd))
+        {
+            continue; // Not enough votes
+        }
+
         // Communicate commands
-        snprintf(msg, sizeof(msg), ":%s CMD :%s\n", cmd.nick, cmd.data);
+        int colour = session_get_colour(cmd.nick);
+        snprintf(msg, sizeof(msg), ":%s CMD %d :%s\n", cmd.nick, colour, cmd.data);
         session_broadcast(msg);
+        if (strcmp(cmd.nick, host_nick) != 0)
+        {
+            host_clear();
+            fprintf(cmd_out, "\033[%dm%s\033[0m$ %s\n", colour, cmd.nick, cmd.data);
+        }
 
         // Tokenise
         int cmd_length = strlen(cmd.data);
@@ -360,6 +493,7 @@ void run_host(Token* tokens, int length, char lwd[])
             // Send each line of output to clients
             char line[MAX_LINE - 16]; // Leaves room for "OUTPUT :" + "\n"
             rewind(output);
+            host_clear();
 
             while (fgets(line, sizeof(line), output) != NULL)
             {
@@ -371,6 +505,12 @@ void run_host(Token* tokens, int length, char lwd[])
             }
 
             fclose(output); // Temp file deletes itself
+
+            char dir[MAX_LINE];
+            getcwd(dir, sizeof(dir));
+            snprintf(msg, sizeof(msg), "DIR :%.1000s\n", dir);
+            session_broadcast(msg);
+            host_prompt();
         }
     }
 
@@ -414,6 +554,26 @@ static bool is_done()
     return done;
 }
 
+// Client prompt, name and colour from RPL_WELCOME, directory from DIR (reader writes and both threads read)
+static char client_nick[16];
+static int client_colour = 0;
+static char client_dir[MAX_LINE] = "?";
+
+// e.g [isam - /foo/bar]$
+static void client_prompt()
+{
+    char dir[MAX_LINE];
+    int colour;
+
+    pthread_mutex_lock(&join_lock);
+    strcpy(dir, client_dir);
+    colour = client_colour;
+    pthread_mutex_unlock(&join_lock);
+
+    printf("\r\033[K[\033[%dm%s\033[0m - %s]$ ", colour, client_nick, dir);
+    fflush(stdout);
+}
+
 // Helper
 static void format_output(const Message* msg) // TODO: clean this
 {
@@ -424,6 +584,18 @@ static void format_output(const Message* msg) // TODO: clean this
     if (strcmp(cmd, "OUTPUT") == 0)
     {
         printf("%s\n", p0);
+    }
+    else if (strcmp(cmd, "POLL") == 0 && msg->parameter_count >= 6)
+    {
+        print_poll(stdout, atoi(p1), atoi(msg->parameters[2]), atoi(msg->parameters[3]), atoi(msg->parameters[4]), msg->parameters[5]);
+    }
+    else if (strcmp(cmd, "NOTICE") == 0 && strncmp(p0, "vote ", 5) == 0)
+    {
+        print_vote_result(stdout, strstr(p0, "passed") != NULL);
+    }
+    else if (strcmp(cmd, "NOTICE") == 0 && strncmp(p0, "this will ", 10) == 0)
+    {
+        printf("\033[33m! %s\033[0m\n", p0); // Amber warning
     }
     else if (strcmp(cmd, "NOTICE") == 0)
     {
@@ -439,7 +611,13 @@ static void format_output(const Message* msg) // TODO: clean this
     }
     else if (strcmp(cmd, "CMD") == 0 && msg->sender != NULL)
     {
-        printf("\033[2m%s$ %s\033[0m\n", msg->sender, p0);
+        printf("\033[%sm%s\033[0m$ %s\n", p0, msg->sender, p1); // Name in their colour
+    }
+    else if (strcmp(cmd, "DIR") == 0)
+    {
+        pthread_mutex_lock(&join_lock);
+        snprintf(client_dir, sizeof(client_dir), "%s", p0); // Need to have dir to format input
+        pthread_mutex_unlock(&join_lock);
     }
     else if (strcmp(cmd, "CMD_ACCEPTED") == 0)
     {
@@ -455,6 +633,9 @@ static void format_output(const Message* msg) // TODO: clean this
     }
     else if (strcmp(cmd, "RPL_WELCOME") == 0)
     {
+        pthread_mutex_lock(&join_lock);
+        client_colour = atoi(p1);
+        pthread_mutex_unlock(&join_lock);
         printf("* welcome, you are \033[%sm%s\033[0m\n", p1, p0);
     }
     else if (strcmp(cmd, "RPL_NAMES") == 0)
@@ -489,7 +670,9 @@ static void* client_reader_thread(void* arg)
             continue;
         }
 
+        printf("\r\033[K"); // Fresh line
         format_output(&msg);
+        client_prompt(); // Prompt again
 
         // Handle reply to NICK
         if (strcmp(msg.command, "RPL_WELCOME") == 0)
@@ -505,7 +688,7 @@ static void* client_reader_thread(void* arg)
     // Host has disconnected
     if (!is_done())
     {
-        printf("disconnected\n");
+        printf("\r\033[Kdisconnected\n");
         set_done();
     }
 
@@ -537,6 +720,9 @@ void run_join(Token* tokens, int length, char lwd[])
         return; // tcp_connect already prints why
     }
     session_over = false;
+    snprintf(client_nick, sizeof(client_nick), "%s", nick);
+    client_colour = 0;
+    strcpy(client_dir, "?");
 
     // Introduce yourself
     char msg[MAX_LINE];
@@ -551,8 +737,7 @@ void run_join(Token* tokens, int length, char lwd[])
 
     while (!is_done())
     {
-        printf("[%s]> ", nick);
-        fflush(stdout);
+        client_prompt();
 
         // Ctrl-d
         if (fgets(input, sizeof(input), stdin) == NULL)
@@ -594,6 +779,14 @@ void run_join(Token* tokens, int length, char lwd[])
         else if (strcmp(input, "@takeback") == 0)
         {
             snprintf(msg, sizeof(msg), "TAKEBACK\n");
+        }
+        else if (strcmp(input, "@yes") == 0)
+        {
+            snprintf(msg, sizeof(msg), "VOTE y\n");
+        }
+        else if (strcmp(input, "@no") == 0)
+        {
+            snprintf(msg, sizeof(msg), "VOTE n\n");
         }
         else if (strncmp(input, "@vote ", 6) == 0)
         {

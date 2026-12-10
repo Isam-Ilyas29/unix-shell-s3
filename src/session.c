@@ -156,6 +156,23 @@ void session_get_op(char* out)
     pthread_mutex_unlock(&lock);
 }
 
+int session_get_colour(const char* nick)
+{
+    int colour = 0;
+    pthread_mutex_lock(&lock);
+
+    for (int i = 0; i < MAX_USERS; ++i)
+    {
+        if (users[i] != NULL && strcmp(users[i]->nick, nick) == 0)
+        {
+            colour = users[i]->colour;
+        }
+    }
+
+    pthread_mutex_unlock(&lock);
+    return colour;
+}
+
 int session_get_count()
 {
     int n = 0;

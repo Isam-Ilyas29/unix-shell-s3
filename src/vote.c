@@ -121,18 +121,18 @@ bool vote_wait(void)
 // | [=======|=======|-------]    |
 // | yes 1   no 1   needs 3   8s  |
 // +------------------------------+
+// (Had to get some help to get this correct)
 void print_poll(FILE* out, int yes, int no, int need, int secs, const char* cmd)
 {
     char text[64];
-    int segment = (BOX_WIDTH - 2 - (need - 1)) / need; // Each voter gets an equal share of the bar
-    int bar_width = 2 + need * segment + (need - 1); // Brackets + segments + | between them
+    int segment = (BOX_WIDTH - 2 - (need - 1)) / need;
+    int bar_width = 2 + need * segment + (need - 1);
 
     fprintf(out, "+------------------------------+\n");
 
     snprintf(text, sizeof(text), "Run %s?", cmd);
     fprintf(out, "| %-28.28s |\n", text);
 
-    // Bar: green = yes, red = no, dim = not voted yet
     fprintf(out, "| [");
     for (int i = 0; i < need; ++i)
     {
@@ -160,7 +160,7 @@ void print_poll(FILE* out, int yes, int no, int need, int secs, const char* cmd)
             fputc('|', out);
         }
     }
-    fprintf(out, "%-*s |\n", BOX_WIDTH - bar_width + 1, "]"); // Pad so the right edge lines up
+    fprintf(out, "%-*s |\n", BOX_WIDTH - bar_width + 1, "]");
 
     snprintf(text, sizeof(text), "yes %d   no %d   needs %d   %ds", yes, no, need, secs);
     fprintf(out, "| %-28.28s |\n", text);
@@ -169,7 +169,6 @@ void print_poll(FILE* out, int yes, int no, int need, int secs, const char* cmd)
     fflush(out);
 }
 
-// Final line of a vote
 void print_vote_result(FILE* out, bool passed)
 {
     if (passed)
