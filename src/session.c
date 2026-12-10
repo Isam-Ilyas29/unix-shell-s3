@@ -1,6 +1,9 @@
 #include "session.h"
 #include "tcp_helpers.h"
 
+#include <time.h>
+#include <errno.h>
+
 
 // Shared by every reader thread (shared resource)
 static User* users[MAX_USERS];
@@ -153,6 +156,23 @@ void session_get_op(char* out)
     pthread_mutex_unlock(&lock);
 }
 
+int session_get_count()
+{
+    int n = 0;
+    pthread_mutex_lock(&lock);
+
+    for (int i = 0; i < MAX_USERS; ++i)
+    {
+        if (users[i] != NULL && users[i]->nick[0] != '\0')
+        {
+            n++;
+        }
+    }
+
+    pthread_mutex_unlock(&lock);
+    return n;
+}
+
 // Wake every reader so it cleans up its user (host ending the session)
 void session_end(void)
 {
@@ -170,7 +190,115 @@ void session_end(void)
     pthread_mutex_unlock(&lock);
 }
 
-//Backlog/history (not "true" real-time, but close enough considering time constraint of this project)
+// Voting
+// Executor waits on voters
+static bool vote_is_open = false;
+static int vote_ID;
+static char vote_cmd[MAX_LINE];
+static int vote_yes;
+static int vote_no;
+static int vote_need; // Unanimous
+static time_t vote_deadline;
+static char voters[MAX_USERS][16]; // Who has voted (one vote each)
+static int voter_count;
+
+static pthread_mutex_t vote_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t vote_cond = PTHREAD_COND_INITIALIZER;
+
+// Proposer intuitively counts as yes
+void vote_open(int ID, const char* cmd, const char* proposer, int need)
+{
+    pthread_mutex_lock(&vote_lock);
+
+    // Initi
+    vote_is_open = true;
+    vote_ID = ID;
+    snprintf(vote_cmd, sizeof(vote_cmd), "%s", cmd);
+    vote_yes = 1;
+    vote_no = 0;
+    vote_need = need;
+    vote_deadline = time(NULL) + VOTE_TIME;
+    strcpy(voters[0], proposer);
+    voter_count = 1;
+
+    pthread_mutex_unlock(&vote_lock);
+}
+
+// Count a single valid note
+int vote_cast(const char* nick, bool yes)
+{
+    int res = 0;
+    pthread_mutex_lock(&vote_lock);
+
+    if (!vote_is_open)
+    {
+        res = -1;
+    }
+    for (int i = 0; i < voter_count && res == 0; ++i)
+    {
+        // Check Already voted
+        if (strcmp(voters[i], nick) == 0)
+        {
+            res = -1;
+        }
+    }
+
+    if (res == 0 && voter_count < MAX_USERS)
+    {
+        strcpy(voters[voter_count++], nick);
+        
+        if (yes) vote_yes++;
+        else vote_no++;
+        
+        pthread_cond_signal(&vote_cond); // Wake executor
+    }
+
+    pthread_mutex_unlock(&vote_lock);
+    return res;
+}
+
+// Return curent vote information
+bool vote_status(int* id, int* yes, int* no, int* need, int* secs, char* cmd)
+{
+    pthread_mutex_lock(&vote_lock);
+
+    bool open = vote_is_open;
+    *id = vote_ID;
+    *yes = vote_yes;
+    *no = vote_no;
+    *need = vote_need;
+    *secs = (int)(vote_deadline - time(NULL));
+    strcpy(cmd, vote_cmd);
+
+    pthread_mutex_unlock(&vote_lock);
+    return open;
+}
+
+// Finalise/End vote
+bool vote_wait(void)
+{
+    struct timespec deadline;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_sec += VOTE_TIME;
+
+    pthread_mutex_lock(&vote_lock);
+
+    // timedwait returns ETIMEDOUT once the deadline passes
+    // Has everyone voted, are there enough yes votes, has time ran out?
+    bool timed_out = false;
+    while (vote_yes < vote_need && vote_no == 0 && !timed_out)
+    {
+        timed_out = pthread_cond_timedwait(&vote_cond, &vote_lock, &deadline) == ETIMEDOUT;
+    }
+
+    bool passed = vote_yes >= vote_need && vote_no == 0; // Use vote_need so can flexibly change away from unananimous votes in the future
+    vote_is_open = false;
+
+    pthread_mutex_unlock(&vote_lock);
+    return passed;
+}
+
+// Backlog/history (not "true" real-time, but close enough considering time constraint of this project)
 static char backlog[BACKLOG_LINES][MAX_LINE];
 static int backlog_next = 0;
 static int backlog_count = 0;
@@ -226,7 +354,7 @@ void circular_queue_init()
 }
 
 // Add command, returns ID or -1 (full) -> producer
-int circular_queue_push(const char* nick, const char* data)
+int circular_queue_push(const char* nick, const char* data, bool is_vote)
 {
     int ID = -1;
     pthread_mutex_lock(&queue_lock);
@@ -237,6 +365,7 @@ int circular_queue_push(const char* nick, const char* data)
         c->ID = next_ID++;
         strcpy(c->nick, nick);
         snprintf(c->data, sizeof(c->data), "%s", data);
+        c->is_vote = is_vote;
         count++;
         ID = c->ID;
 

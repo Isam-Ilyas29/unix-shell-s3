@@ -6,7 +6,6 @@
 #define SERVER_PORT 12000
 #define MAX_PLAYERS 4
 #define MAX_LINE 1024
-#define VOTE_TIME 10
 #define PING_TIME 10
 
 

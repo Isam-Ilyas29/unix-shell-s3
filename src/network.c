@@ -18,7 +18,7 @@ static char host_nick[16];
 
 static int handoff(const char* nick)
 {
-    if (session_give_op(nick) == -1)
+    if (session_transfer_op(nick) == -1)
     {
         return -1;
     }
