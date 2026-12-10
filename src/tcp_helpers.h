@@ -1,5 +1,5 @@
 /*
-TCP helper functions (followed Beej's Guide to Network Programming Using Internet Sockets)
+TCP helper functions to deal with sockets (followed Beej's Guide to Network Programming Using Internet Sockets)
 */
 
 #ifndef _NETWORK_H_

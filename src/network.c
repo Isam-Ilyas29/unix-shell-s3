@@ -64,7 +64,7 @@ void run_join(Token* tokens, int length, char lwd[])
 
     // Send join request and introduce the client
     char buffer[BUFFER_SIZE];
-    size_t len = snprintf(buffer, sizeof(buffer), "NICK %s\n", nick);;
+    size_t len = snprintf(buffer, sizeof(buffer), "NICK %s\n", nick);
     int numbytes;
 
     if (tcp_write(fd, buffer, &len) == -1)
