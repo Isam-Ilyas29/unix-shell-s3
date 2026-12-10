@@ -43,13 +43,6 @@ int session_get_count();
 void session_end(void);
 
 
-// Voting
-void vote_open(int ID, const char* cmd, const char* proposer, int need);
-int vote_cast(const char* nick, bool yes);
-bool vote_status(int* ID, int* yes, int* no, int* need, int* secs, char* cmd);
-bool vote_wait();
-
-
 // Backlog/history
 void backlog_add(const char* line);
 void backlog_send(int fd);
