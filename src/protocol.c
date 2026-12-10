@@ -122,11 +122,18 @@ int parse_message(const char* line, Message* msg)
     return 0;
 }
 
+// Helper
+void send_msg(int fd, char* data)
+{
+    size_t len = strlen(data);
+    tcp_write(fd, data, &len);
+}
+
 // Debug helper
 void print_msg(const Message* msg)
 {
     printf("Sender=%s Command=%s Parameters=%d", msg->sender ? msg->sender : "(N/A)", msg->command, msg->parameter_count);
-    for (int i = 0; i < msg->parameter_count; i++)
+    for (int i = 0; i < msg->parameter_count; ++i)
     {
         printf(" [%s]", msg->parameters[i]);
     }

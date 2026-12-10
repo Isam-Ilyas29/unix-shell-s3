@@ -1,7 +1,114 @@
 #include "network.h"
 #include "tcp_helpers.h"
 #include "protocol.h"
+#include "session.h"
 
+#include <pthread.h>
+#include <ctype.h>
+
+
+// Local helpers
+static bool is_valid_nick(const char* nick)
+{
+    size_t n = strlen(nick);
+    if (n == 0 || n > 15)
+    {
+        return false;
+    }
+
+    for (size_t i = 0; i < n; ++i)
+    {
+        if (!isalnum((unsigned char)nick[i]))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+// One per user (read -> action)
+static void* reader_thread(void* arg)
+{
+    User* user = (User*)arg;
+    char out[MAX_LINE]; // One complete line
+    Message msg; // Parsed fields of completed line
+    char reply[BUFFER_SIZE];
+
+    while (read_line(user->fd, &user->line, out, sizeof(out)) == 1)
+    {
+        // Invalid
+        if (parse_message(out, &msg) == -1)
+        {
+            send_msg(user->fd, "ERR_UNKNOWNCOMMAND\n");
+        }
+        // Join with nick
+        else if (strcmp(msg.command, "NICK") == 0)
+        {
+            if (user->nick[0] != '\0')
+            {
+                send_msg(user->fd, "ERR_ALREADYREGISTERED\n"); // TODO: add this to application_protocol.png
+            }
+            else if (msg.parameter_count == 0)
+            {
+                send_msg(user->fd, "ERR_NONICKNAMEGIVEN\n");
+            }
+            else if (!is_valid_nick(msg.parameters[0]))
+            {
+                send_msg(user->fd, "ERR_ERRONEUSNICKNAME\n");
+            }
+            else if (session_claim_nick(user, msg.parameters[0]) == -1)
+            {
+                send_msg(user->fd, "ERR_NICKNAMEINUSE\n");
+            }
+            else // Valid
+            {
+                snprintf(reply, sizeof(reply), "RPL_WELCOME %s %d\n", user->nick, user->colour);
+                send_msg(user->fd, reply);
+
+                snprintf(reply, sizeof(reply), ":%s JOIN %d\n", user->nick, user->colour);
+                session_broadcast(reply);
+                printf("%s joined\n", user->nick);
+            }
+        }
+        else if (user->nick[0] == '\0')
+        {
+            send_msg(user->fd, "ERR_NONICKNAMEGIVEN\n");
+        }
+        // List users
+        else if (strcmp(msg.command, "USERS") == 0)
+        {
+            char list[MAX_USERS * 16];
+            session_get_users(list);
+            snprintf(reply, sizeof(reply), "RPL_NAMES :%s\n", list);
+            send_msg(user->fd, reply);
+        }
+        // Leave
+        else if (strcmp(msg.command, "QUIT") == 0)
+        {
+            break;
+        }
+        else
+        {
+            snprintf(reply, sizeof(reply), "ERR_UNKNOWNCOMMAND :%.64s\n", msg.command);
+            send_msg(user->fd, reply);
+        }
+    }
+
+    session_remove(user);
+
+    // Broadcast user leaving
+    if (user->nick[0] != '\0')
+    {
+        snprintf(reply, sizeof(reply), ":%s PART :left\n", user->nick);
+        session_broadcast(reply);
+        printf("%s left\n", user->nick);
+    }
+
+    close(user->fd);
+    free(user);
+
+    return NULL;
+}
 
 // Host functions
 bool is_host(Token* tokens, int length)
@@ -21,53 +128,34 @@ void run_host(Token* tokens, int length, char lwd[])
     {
         return;
     }
+    printf("hosting on port %d\n", SERVER_PORT); // QOL
 
-    int fd;
-    if ((fd = tcp_accept(listen_fd, NULL)) == -1)
+    // Accept users until full
+    while (true)
     {
-        close(listen_fd);
-        return;
-    }
-
-    Buffer line = {0};
-    char out[MAX_LINE]; // One complete line
-    Message msg; // Parsed fields of completed line
-    char reply[BUFFER_SIZE];
-    size_t len;
-    int status;
-
-    while ((status = read_line(fd, &line, out, sizeof(out))) == 1)
-    {
-        // Invalid command
-        if (parse_message(out, &msg) == -1)
+        int fd;
+        if ((fd = tcp_accept(listen_fd, NULL)) == -1)
         {
-            len = snprintf(reply, sizeof(reply), "ERR_UNKNOWNCOMMAND :bad message\n");
+            continue;
         }
-        else
+        
+        // Have to dynamically allocate on heap so it can outlive loop
+        User* user = calloc(1, sizeof(User));
+        user->fd = fd;
+
+        if (session_add(user) == -1)
         {
-            print_msg(&msg);
-            len = snprintf(reply, sizeof(reply), "NOTICE :got %s\n", msg.command);
+            send_msg(fd, "ERR_SESSIONFULL :session is full\n");
+            close(fd);
+            free(user);
+            continue;
         }
 
-        // Write back
-        if (tcp_write(fd, reply, &len) == -1)
-        {
-            break;
-        }
+        pthread_t tid;
+        pthread_create(&tid, NULL, reader_thread, user);
+        // Marks a thread so its resources are automatically released when it finishes
+        pthread_detach(tid);
     }
-
-    // Report why loop ended
-    if (status == 0)
-    {
-        printf("client left\n");
-    }
-    else if (status == -1)
-    {
-        printf("bad line or connection error\n");
-    }
-
-    close(fd);
-    close(listen_fd);
 }
 
 // Join functions

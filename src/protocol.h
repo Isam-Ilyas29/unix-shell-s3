@@ -33,6 +33,9 @@ typedef struct
 int parse_message(const char* line, Message* msg);
 
 
+// Helper
+void send_msg(int fd, char* data);
+
 // Debug helper
 void print_msg(const Message* msg);
 
