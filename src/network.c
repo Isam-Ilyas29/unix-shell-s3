@@ -34,6 +34,12 @@ static void host_prompt()
     fflush(cmd_out);
 }
 
+// Errors
+static void host_error(const char* word)
+{
+    fprintf(cmd_out, "\033[31m%s\033[0m\n", word);
+}
+
 static bool is_valid_nick(const char* nick)
 {
     size_t n = strlen(nick);
@@ -319,7 +325,7 @@ static void* host_input_thread(void* arg)
         {
             if (circular_queue_push(nick, line + 6, true) == -1)
             {
-                fprintf(cmd_out, "command queue full\n");
+                host_error("CMD_REJECTED");
             }
         }
         // Host votes on the open vote
@@ -327,12 +333,19 @@ static void* host_input_thread(void* arg)
         {
             if (vote_cast(nick, line[1] == 'y') == -1)
             {
-                fprintf(cmd_out, "no vote open (or already voted)\n");
+                host_error("ERR_NOSUCHPOLL");
             }
             else
             {
                 announce_vote();
             }
+        }
+        // List everyone in the session
+        else if (strcmp(line, "@users") == 0)
+        {
+            char list[MAX_USERS * 17]; // nick (15) + space + '\0'
+            session_get_users(list);
+            fprintf(cmd_out, "* users: %s\n", list);
         }
         // Host takes the seat back at any time
         else if (strcmp(line, "@takeback") == 0)
@@ -344,20 +357,20 @@ static void* host_input_thread(void* arg)
         {
             if (!session_is_op(nick))
             {
-                fprintf(cmd_out, "not op\n");
+                host_error("ERR_NOTOP");
             }
             else if (handoff(line + 9) == -1)
             {
-                fprintf(cmd_out, "no such nick\n");
+                host_error("ERR_NOSUCHNICK");
             }
         }
         else if (line[0] != '\0' && !session_is_op(nick))
         {
-            fprintf(cmd_out, "not op\n");
+            host_error("ERR_NOTOP");
         }
         else if (line[0] != '\0' && circular_queue_push(nick, line, false) == -1)
         {
-            fprintf(cmd_out, "command queue full\n");
+            host_error("CMD_REJECTED");
         }
 
         host_prompt();
