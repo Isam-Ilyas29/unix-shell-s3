@@ -71,7 +71,7 @@ int session_claim_nick(User* u, const char* nick)
 }
 
 // Send messages to every user that has a nick
-int session_broadcast(char* msg)
+void session_broadcast(char* msg)
 {
     pthread_mutex_lock(&lock);
 

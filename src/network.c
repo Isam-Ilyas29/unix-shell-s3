@@ -7,6 +7,8 @@
 #include <ctype.h>
 
 
+// Host functions
+
 // Local helpers
 static bool is_valid_nick(const char* nick)
 {
@@ -26,8 +28,8 @@ static bool is_valid_nick(const char* nick)
     return true;
 }
 
-// One per user (read -> action)
-static void* reader_thread(void* arg)
+// One per user connected to host (read -> action)
+static void* host_reader_thread(void* arg)
 {
     User* user = (User*)arg;
     char out[MAX_LINE]; // One complete line
@@ -110,7 +112,6 @@ static void* reader_thread(void* arg)
     return NULL;
 }
 
-// Host functions
 bool is_host(Token* tokens, int length)
 {
     return length > 0 && tokens[0].type == TOKEN_WORD && strcmp(tokens[0].token, "@host") == 0;
@@ -152,13 +153,123 @@ void run_host(Token* tokens, int length, char lwd[])
         }
 
         pthread_t tid;
-        pthread_create(&tid, NULL, reader_thread, user);
+        pthread_create(&tid, NULL, host_reader_thread, user);
         // Marks a thread so its resources are automatically released when it finishes
         pthread_detach(tid);
     }
 }
 
-// Join functions
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+// Join functions (client)
+
+// For the client we need these (shared resources)
+// Main and reader thread can communicate status of host via predicate (exit or read_line returning 0)
+static int join_fd; // Socket to the host
+static bool session_over; // Is join done
+
+static pthread_mutex_t join_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void set_done()
+{
+    pthread_mutex_lock(&join_lock);
+    
+    session_over = true;
+    
+    pthread_mutex_unlock(&join_lock);
+}
+static bool is_done()
+{
+    pthread_mutex_lock(&join_lock);
+    
+    bool done = session_over;
+
+    pthread_mutex_unlock(&join_lock);
+    return done;
+}
+
+// Helper
+static void format_output(const Message* msg)
+{
+    const char* cmd = msg->command;
+    const char* p0 = msg->parameter_count > 0 ? msg->parameters[0] : "";
+    const char* p1 = msg->parameter_count > 1 ? msg->parameters[1] : "";
+
+    if (strcmp(cmd, "OUTPUT") == 0)
+    {
+        printf("%s\n", p0);
+    }
+    else if (strcmp(cmd, "NOTICE") == 0)
+    {
+        printf("\033[2m* %s\033[0m\n", p0); // Dim
+    }
+    else if (strcmp(cmd, "JOIN") == 0 && msg->sender != NULL)
+    {
+        printf("* \033[%sm%s\033[0m joined\n", p0, msg->sender); // Nick in their colour
+    }
+    else if (strcmp(cmd, "PART") == 0 && msg->sender != NULL)
+    {
+        printf("* %s left\n", msg->sender);
+    }
+    else if (strcmp(cmd, "RPL_WELCOME") == 0)
+    {
+        printf("* welcome, you are \033[%sm%s\033[0m\n", p1, p0);
+    }
+    else if (strcmp(cmd, "RPL_NAMES") == 0)
+    {
+        printf("* users: %s\n", p0);
+    }
+    else if (strncmp(cmd, "ERR", 3) == 0)
+    {
+        printf("\033[31m%s %s\033[0m\n", cmd, p0); // Red
+    }
+    else
+    {
+        printf("%s %s %s\n", cmd, p0, p1); // Unknown for now, show it anyway
+    }
+}
+
+// Each client has their own (socket -> print)
+static void* client_reader_thread(void* arg)
+{
+    // Prevent unused compiler warning
+    (void) arg;
+
+    Buffer line = {0};
+    char out[MAX_LINE];
+    Message msg;
+    bool welcomed = false; // Track whether we have been welcomed
+
+    while (read_line(join_fd, &line, out, sizeof(out)) == 1)
+    {
+        if (parse_message(out, &msg) == -1)
+        {
+            continue;
+        }
+
+        format_output(&msg);
+
+        // Handle reply to NICK
+        if (strcmp(msg.command, "RPL_WELCOME") == 0)
+        {
+            welcomed = true;
+        }
+        else if (!welcomed && strncmp(msg.command, "ERR", 3) == 0)
+        {
+            break;
+        }
+    }
+
+    // Host has disconnected
+    if (!is_done())
+    {
+        printf("disconnected\n");
+        set_done();
+    }
+
+    return NULL;
+}
+
 bool is_join(Token* tokens, int length)
 {
     return length > 0 && tokens[0].type == TOKEN_WORD && strcmp(tokens[0].token, "@join") == 0;
@@ -167,7 +278,7 @@ bool is_join(Token* tokens, int length)
 void run_join(Token* tokens, int length, char lwd[])
 {
     // Prevent unused compiler warnings
-    (void)lwd; 
+    (void)lwd;
 
     if (length != 3)
     {
@@ -179,66 +290,82 @@ void run_join(Token* tokens, int length, char lwd[])
     char* nick = tokens[2].token;
 
     // Connect to host
-    int fd;
-    if ((fd = tcp_connect(ip, SERVER_PORT)) == -1)
+    if ((join_fd = tcp_connect(ip, SERVER_PORT)) == -1)
     {
         return; // tcp_connect already prints why
     }
+    session_over = false;
 
-    // Send join request and introduce the client
-    char buffer[BUFFER_SIZE];
-    size_t len = snprintf(buffer, sizeof(buffer), "NICK %s\n", nick);
-    int numbytes;
+    // Introduce yourself
+    char msg[MAX_LINE];
+    snprintf(msg, sizeof(msg), "NICK %s\n", nick);
+    send_msg(join_fd, msg);
 
-    if (tcp_write(fd, buffer, &len) == -1)
-    {
-        close(fd);
-        return;
-    }
+    // Creates client reader thread
+    pthread_t receiver;
+    pthread_create(&receiver, NULL, client_reader_thread, NULL);
 
-    // Conversation loop
-    bool is_running = true;
+    char input[MAX_LINE]; 
 
-    while (is_running)
+    while (!is_done())
     {
         printf("[%s]> ", nick);
-        
-        // Ctrl-d or exit breaks conversation loop
-        if (fgets(buffer, sizeof(buffer), stdin) == NULL || strcmp(buffer, "exit\n") == 0)
-        {
-            if (feof(stdin))
-            {
-                printf("\n"); // Bring cursor down a line for Ctrl-d
-                clearerr(stdin); // Clears EOF flag after Ctrl-d
-            }
+        fflush(stdout);
 
-            len = snprintf(buffer, sizeof(buffer), "QUIT :exit\n");
-            tcp_write(fd, buffer, &len);
-            is_running = false; // Exit
-            continue;
+        // Ctrl-d
+        if (fgets(input, sizeof(input), stdin) == NULL)
+        {
+            printf("\n");
+            clearerr(stdin); // Clears EOF flag so s3's prompt still works
+            strcpy(input, "exit\n");
         }
 
-        // Send
-        len = strlen(buffer);
-        if (tcp_write(fd, buffer, &len) == -1)
+        // Host left while we were typing
+        if (is_done())
         {
-            is_running = false; // Failed send
-            continue;
+            break;
         }
 
-        // Recieve
-        if ((numbytes = tcp_read(fd, buffer, sizeof(buffer))) <= 0)
+        input[strcspn(input, "\n")] = '\0'; // Remove newline
+
+        if (strcmp(input, "exit") == 0)
         {
-            if (numbytes == 0) // Host has closed the connection
-            {
-                printf("host has closed connection\n");
-            }
-            is_running = false; // Host is gone
-            continue;
+            send_msg(join_fd, "QUIT :bye\n");
+            break;
+        }
+        else if (input[0] == '\0')
+        {
+            continue; // Empty line
+        }
+        else if (strcmp(input, "@users") == 0)
+        {
+            snprintf(msg, sizeof(msg), "USERS\n");
+        }
+        else if (strncmp(input, "@whois ", 7) == 0)
+        {
+            snprintf(msg, sizeof(msg), "WHOIS %s\n", input + 7);
+        }
+        else if (strncmp(input, "@handoff ", 9) == 0)
+        {
+            snprintf(msg, sizeof(msg), "HANDOFF %s\n", input + 9);
+        }
+        else if (strcmp(input, "@takeback") == 0)
+        {
+            snprintf(msg, sizeof(msg), "TAKEBACK\n");
+        }
+        else if (strncmp(input, "@vote ", 6) == 0)
+        {
+            snprintf(msg, sizeof(msg), "POLL :%s\n", input + 6);
+        }
+        else
+        {
+            snprintf(msg, sizeof(msg), "CMD :%s\n", input); // "Other" words are shell commands
         }
 
-        printf("%.*s", numbytes, buffer);
+        send_msg(join_fd, msg);
     }
 
-    close(fd);
+    set_done();
+    pthread_join(receiver, NULL);
+    close(join_fd);
 }
