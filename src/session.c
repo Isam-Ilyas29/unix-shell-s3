@@ -4,6 +4,7 @@
 
 // Shared by every reader thread (shared resource)
 static User* users[MAX_USERS];
+static char op[16];
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 
 // https://talyian.github.io/ansicolors/
@@ -101,4 +102,120 @@ void session_get_users(char* out)
     }
 
     pthread_mutex_unlock(&lock);
+}
+
+void session_make_op(const char* nick)
+{
+    pthread_mutex_lock(&lock);
+
+    strcpy(op, nick);
+
+    pthread_mutex_unlock(&lock);
+}
+
+bool session_is_op(const char* nick)
+{
+    pthread_mutex_lock(&lock);
+
+    bool res = strcmp(op, nick) == 0;
+
+    pthread_mutex_unlock(&lock);
+    return res;
+}
+
+// Wake every reader so it cleans up its user (host ending the session)
+void session_end(void)
+{
+    pthread_mutex_lock(&lock);
+
+    for (int i = 0; i < MAX_USERS; ++i)
+    {
+        if (users[i] != NULL && users[i]->fd != -1)
+        {
+            // Use shutdown instead of close so it can wakeup threads stuck in recv
+            shutdown(users[i]->fd, SHUT_RDWR);
+        }
+    }
+
+    pthread_mutex_unlock(&lock);
+}
+
+
+// Command queue (producer-consumer)
+static Command circular_queue[QUEUE_SIZE]; // Circular buffer (prevents shifting)
+static int head = 0; // Next command to pop
+static int count = 0; // Commands waiting
+static int next_ID = 1; // ID to assign next command
+static bool stopping = false; // Set when the host ends the session
+
+static pthread_mutex_t queue_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t queue_cond = PTHREAD_COND_INITIALIZER; // Not empty
+
+// Begin session
+void circular_queue_init()
+{
+    pthread_mutex_lock(&queue_lock);
+
+    head = 0;
+    count = 0;
+    stopping = false;
+
+    pthread_mutex_unlock(&queue_lock);
+}
+
+// Add command, returns ID or -1 (full) -> producer
+int circular_queue_push(const char* nick, const char* data)
+{
+    int ID = -1;
+    pthread_mutex_lock(&queue_lock);
+
+    if (count < QUEUE_SIZE)
+    {
+        Command* c = &circular_queue[(head + count) % QUEUE_SIZE]; // Next free slot
+        c->ID = next_ID++;
+        strcpy(c->nick, nick);
+        snprintf(c->data, sizeof(c->data), "%s", data);
+        count++;
+        ID = c->ID;
+
+        pthread_cond_signal(&queue_cond); // Wake the executor
+    }
+
+    pthread_mutex_unlock(&queue_lock);
+    return ID;
+}
+
+// Wait for next command -> consumer
+int circular_queue_pop(Command* out)
+{
+    int res = -1;
+    pthread_mutex_lock(&queue_lock);
+
+    // While loop to prevent sneaker consumer and the wrong wakeup
+    while (count == 0 && !stopping)
+    {
+        pthread_cond_wait(&queue_cond, &queue_lock); // Wait for commands
+    }
+
+    if (!stopping)
+    {
+        *out = circular_queue[head];
+        head = (head + 1) % QUEUE_SIZE; // Wrap around
+        count--;
+        res = 0;
+    }
+
+    pthread_mutex_unlock(&queue_lock);
+    return res;
+}
+
+// End session so wake the executor from queue_pop
+void circular_queue_end()
+{
+    pthread_mutex_lock(&queue_lock);
+
+    stopping = true;
+
+    pthread_cond_broadcast(&queue_cond);
+    pthread_mutex_unlock(&queue_lock);
 }

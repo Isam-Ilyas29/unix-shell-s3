@@ -2,6 +2,7 @@
 #include "tcp_helpers.h"
 #include "protocol.h"
 #include "session.h"
+#include "s3.h"
 
 #include <pthread.h>
 #include <ctype.h>
@@ -84,6 +85,28 @@ static void* host_reader_thread(void* arg)
             snprintf(reply, sizeof(reply), "RPL_NAMES :%s\n", list);
             send_msg(user->fd, reply);
         }
+        // Run command (only OP)
+        else if (strcmp(msg.command, "CMD") == 0 && msg.parameter_count > 0)
+        {
+            int id;
+            if (!session_is_op(user->nick))
+            {
+                send_msg(user->fd, "ERR_NOTOP\n");
+            }
+            else if (strcmp(msg.parameters[0], "exit") == 0)
+            {
+                send_msg(user->fd, "CMD_REJECTED 0\n");
+            }
+            else if ((id = circular_queue_push(user->nick, msg.parameters[0])) == -1)
+            {
+                send_msg(user->fd, "CMD_REJECTED 0\n");
+            }
+            else
+            {
+                snprintf(reply, sizeof(reply), "CMD_ACCEPTED %d\n", id);
+                send_msg(user->fd, reply);
+            }
+        }
         // Leave
         else if (strcmp(msg.command, "QUIT") == 0)
         {
@@ -117,29 +140,18 @@ bool is_host(Token* tokens, int length)
     return length > 0 && tokens[0].type == TOKEN_WORD && strcmp(tokens[0].token, "@host") == 0;
 }
 
-void run_host(Token* tokens, int length, char lwd[])
+// Shared by run_host and the accept thread
+static int listen_fd;
+
+// Accepts users
+static void* accept_thread(void* arg)
 {
-    // Prevent unused compiler warnings
-    (void)tokens;
-    (void)length;
-    (void)lwd;
+    // Prevent unused compiler warning
+    (void)arg;
 
-    int listen_fd;
-    if ((listen_fd = tcp_listen(ANY_ADDR, SERVER_PORT)) == -1)
+    int fd;
+    while ((fd = tcp_accept(listen_fd, NULL)) != -1)
     {
-        return;
-    }
-    printf("hosting on port %d\n", SERVER_PORT); // QOL
-
-    // Accept users until full
-    while (true)
-    {
-        int fd;
-        if ((fd = tcp_accept(listen_fd, NULL)) == -1)
-        {
-            continue;
-        }
-        
         // Have to dynamically allocate on heap so it can outlive loop
         User* user = calloc(1, sizeof(User));
         user->fd = fd;
@@ -157,6 +169,108 @@ void run_host(Token* tokens, int length, char lwd[])
         // Marks a thread so its resources are automatically released when it finishes
         pthread_detach(tid);
     }
+
+    return NULL;
+}
+
+// Host must also be treated as a user
+static void* host_input_thread(void* arg)
+{
+    char* nick = (char*)arg;
+    char line[MAX_LINE];
+
+    printf("[%s]> ", nick);
+    fflush(stdout);
+
+    while (fgets(line, sizeof(line), stdin) != NULL)
+    {
+        line[strcspn(line, "\n")] = '\0'; // Remove newline
+
+        if (strcmp(line, "exit") == 0)
+        {
+            break;
+        }
+        else if (line[0] != '\0' && !session_is_op(nick))
+        {
+            printf("not op\n");
+        }
+        else if (line[0] != '\0' && circular_queue_push(nick, line) == -1)
+        {
+            printf("command queue full\n");
+        }
+
+        printf("[%s]> ", nick);
+        fflush(stdout);
+    }
+
+    // Ctrl-d
+    if (feof(stdin))
+    {
+        printf("\n");
+        clearerr(stdin); // Clears EOF flag so s3's prompt still works
+    }
+
+    circular_queue_end(); // Wakes the executor so the session ends
+    return NULL;
+}
+
+void run_host(Token* tokens, int length, char lwd[])
+{
+    if (length != 2 || !is_valid_nick(tokens[1].token))
+    {
+        fprintf(stderr, "usage: @host [nick]\n");
+        return;
+    }
+
+    if ((listen_fd = tcp_listen(ANY_ADDR, SERVER_PORT)) == -1)
+    {
+        return;
+    }
+    printf("hosting on port %d\n", SERVER_PORT); // QOL
+
+    // Host takes a slot but has no socket
+    User host = {0};
+    host.fd = -1;
+    session_add(&host);
+    session_claim_nick(&host, tokens[1].token);
+    session_make_op(host.nick); // Host starts as op
+    circular_queue_init();
+
+    pthread_t acceptor;
+    pthread_t input;
+    pthread_create(&acceptor, NULL, accept_thread, NULL);
+    pthread_create(&input, NULL, host_input_thread, host.nick); // Producer
+
+    // Main thread is the executor
+    Command cmd;
+    char msg[MAX_LINE + 32];
+
+    while (circular_queue_pop(&cmd) == 0)
+    {
+        // Communicate commands
+        snprintf(msg, sizeof(msg), ":%s CMD :%s\n", cmd.nick, cmd.data);
+        session_broadcast(msg);
+
+        // Tokenise
+        int cmd_length = strlen(cmd.data);
+        Token cmd_tokens[cmd_length];
+        int token_count = tokenise(cmd_tokens, cmd.data, cmd_length);
+
+        if (token_count > 0)
+        {
+            launch_batch(cmd_tokens, token_count, lwd);
+        }
+    }
+
+    // exit wakes every thread
+    session_broadcast("ERROR :host ended the session\n");
+    session_end(); 
+    shutdown(listen_fd, SHUT_RDWR);
+
+    pthread_join(acceptor, NULL);
+    pthread_join(input, NULL);
+    close(listen_fd);
+    session_remove(&host);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -189,7 +303,7 @@ static bool is_done()
 }
 
 // Helper
-static void format_output(const Message* msg)
+static void format_output(const Message* msg) // TODO: clean this
 {
     const char* cmd = msg->command;
     const char* p0 = msg->parameter_count > 0 ? msg->parameters[0] : "";
@@ -201,15 +315,27 @@ static void format_output(const Message* msg)
     }
     else if (strcmp(cmd, "NOTICE") == 0)
     {
-        printf("\033[2m* %s\033[0m\n", p0); // Dim
+        printf("\033[2m* %s\033[0m\n", p0);
     }
     else if (strcmp(cmd, "JOIN") == 0 && msg->sender != NULL)
     {
-        printf("* \033[%sm%s\033[0m joined\n", p0, msg->sender); // Nick in their colour
+        printf("* \033[%sm%s\033[0m joined\n", p0, msg->sender);
     }
     else if (strcmp(cmd, "PART") == 0 && msg->sender != NULL)
     {
         printf("* %s left\n", msg->sender);
+    }
+    else if (strcmp(cmd, "CMD") == 0 && msg->sender != NULL)
+    {
+        printf("\033[2m%s$ %s\033[0m\n", msg->sender, p0);
+    }
+    else if (strcmp(cmd, "CMD_ACCEPTED") == 0)
+    {
+        // Pass
+    }
+    else if (strcmp(cmd, "CMD_REJECTED") == 0)
+    {
+        printf("\033[31mrejected: %s\033[0m\n", p1);
     }
     else if (strcmp(cmd, "RPL_WELCOME") == 0)
     {
@@ -221,7 +347,7 @@ static void format_output(const Message* msg)
     }
     else if (strncmp(cmd, "ERR", 3) == 0)
     {
-        printf("\033[31m%s %s\033[0m\n", cmd, p0); // Red
+        printf("\033[31m%s %s\033[0m\n", cmd, p0);
     }
     else
     {

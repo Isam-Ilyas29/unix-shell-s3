@@ -11,6 +11,7 @@ _
 #include <stdbool.h>
 
 #define MAX_USERS 4
+#define QUEUE_SIZE 8 // Seems reasonable
 
 typedef struct
 {
@@ -26,8 +27,27 @@ void session_remove(User* u);
 
 int session_claim_nick(User* u, const char* nick);
 
-int session_broadcast(char* msg);
+void session_broadcast(char* msg);
 
 void session_get_users(char* out);
+
+void session_make_op(const char* nick);
+bool session_is_op(const char* nick);
+
+void session_end(void);
+
+
+// Tracks circular_queue of commands where readers + host can push, whilst executor pops
+typedef struct
+{
+    int ID; // Command ID (see application protocol specification for this project, i.e CMD_ACCEPTED [id])
+    char nick[16];
+    char data[MAX_LINE];
+} Command;
+
+void circular_queue_init();
+int circular_queue_push(const char* nick, const char* data);
+int circular_queue_pop(Command* out);
+void circular_queue_end();
 
 #endif
