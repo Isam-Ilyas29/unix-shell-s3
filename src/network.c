@@ -10,6 +10,27 @@
 
 // Host functions
 
+// These will capture a commands output so we can send it to the clients (since we are now redirecting files)
+static FILE* cmd_out;
+static FILE* cmd_in;
+
+static char host_nick[16];
+
+static int handoff(const char* nick)
+{
+    if (session_give_op(nick) == -1)
+    {
+        return -1;
+    }
+
+    char msg[32];
+    snprintf(msg, sizeof(msg), "OP %s\n", nick);
+    session_broadcast(msg);
+    fprintf(cmd_out, "%s is now op\n", nick);
+
+    return 0;
+}
+
 // Local helpers
 static bool is_valid_nick(const char* nick)
 {
@@ -67,10 +88,17 @@ static void* host_reader_thread(void* arg)
             {
                 snprintf(reply, sizeof(reply), "RPL_WELCOME %s %d\n", user->nick, user->colour);
                 send_msg(user->fd, reply);
+                backlog_send(user->fd); // Query for a backlog
+
+                // Announcing the OP user
+                char op[16];
+                session_get_op(op);
+                snprintf(reply, sizeof(reply), "OP %s\n", op);
+                send_msg(user->fd, reply);
 
                 snprintf(reply, sizeof(reply), ":%s JOIN %d\n", user->nick, user->colour);
                 session_broadcast(reply);
-                printf("%s joined\n", user->nick);
+                fprintf(cmd_out, "%s joined\n", user->nick);
             }
         }
         else if (user->nick[0] == '\0')
@@ -107,6 +135,23 @@ static void* host_reader_thread(void* arg)
                 send_msg(user->fd, reply);
             }
         }
+        // Transfer OP
+        else if (strcmp(msg.command, "HANDOFF") == 0)
+        {
+            if (!session_is_op(user->nick))
+            {
+                send_msg(user->fd, "ERR_NOTOP\n");
+            }
+            else if (msg.parameter_count == 0 || handoff(msg.parameters[0]) == -1)
+            {
+                send_msg(user->fd, "ERR_NOSUCHNICK\n");
+            }
+        }
+        // Takeback OP (only host)
+        else if (strcmp(msg.command, "TAKEBACK") == 0)
+        {
+            send_msg(user->fd, "ERR_NOTOP\n");
+        }
         // Leave
         else if (strcmp(msg.command, "QUIT") == 0)
         {
@@ -126,7 +171,13 @@ static void* host_reader_thread(void* arg)
     {
         snprintf(reply, sizeof(reply), ":%s PART :left\n", user->nick);
         session_broadcast(reply);
-        printf("%s left\n", user->nick);
+        fprintf(cmd_out, "%s left\n", user->nick);
+    }
+
+    // OP left so the seat goes back to the host
+    if (user->nick[0] != '\0' && session_is_op(user->nick))
+    {
+        handoff(host_nick);
     }
 
     close(user->fd);
@@ -179,10 +230,10 @@ static void* host_input_thread(void* arg)
     char* nick = (char*)arg;
     char line[MAX_LINE];
 
-    printf("[%s]> ", nick);
-    fflush(stdout);
+    fprintf(cmd_out, "[%s]> ", nick); // Note: we are printing to our command output file now (not stdout)
+    fflush(cmd_out);
 
-    while (fgets(line, sizeof(line), stdin) != NULL)
+    while (fgets(line, sizeof(line), cmd_in) != NULL)
     {
         line[strcspn(line, "\n")] = '\0'; // Remove newline
 
@@ -190,24 +241,41 @@ static void* host_input_thread(void* arg)
         {
             break;
         }
+        // Host takes the seat back at any time
+        else if (strcmp(line, "@takeback") == 0)
+        {
+            handoff(nick);
+        }
+        // Host transfers the seat 
+        else if (strncmp(line, "@handoff ", 9) == 0)
+        {
+            if (!session_is_op(nick))
+            {
+                fprintf(cmd_out, "not op\n");
+            }
+            else if (handoff(line + 9) == -1)
+            {
+                fprintf(cmd_out, "no such nick\n");
+            }
+        }
         else if (line[0] != '\0' && !session_is_op(nick))
         {
-            printf("not op\n");
+            fprintf(cmd_out, "not op\n");
         }
         else if (line[0] != '\0' && circular_queue_push(nick, line) == -1)
         {
-            printf("command queue full\n");
+            fprintf(cmd_out, "command queue full\n");
         }
 
-        printf("[%s]> ", nick);
-        fflush(stdout);
+        fprintf(cmd_out, "[%s]> ", nick);
+        fflush(cmd_out);
     }
 
     // Ctrl-d
-    if (feof(stdin))
+    if (feof(cmd_in))
     {
-        printf("\n");
-        clearerr(stdin); // Clears EOF flag so s3's prompt still works
+        fprintf(cmd_out, "\n");
+        clearerr(cmd_in); // Clears EOF flag so s3's prompt still works
     }
 
     circular_queue_end(); // Wakes the executor so the session ends
@@ -228,12 +296,21 @@ void run_host(Token* tokens, int length, char lwd[])
     }
     printf("hosting on port %d\n", SERVER_PORT); // QOL
 
+    // Keep copies of the real terminal (made once, readers may still print after a session ends)
+    if (cmd_out == NULL)
+    {
+        fflush(stdout); // Flush buffer
+        cmd_out = fdopen(dup(1), "w");  // assign file to stdout pos
+        cmd_in = fdopen(dup(0), "r"); // assign file to stdin pos
+    }
+
     // Host takes a slot but has no socket
     User host = {0};
     host.fd = -1;
     session_add(&host);
     session_claim_nick(&host, tokens[1].token);
     session_make_op(host.nick); // Host starts as op
+    strcpy(host_nick, host.nick);
     circular_queue_init();
 
     pthread_t acceptor;
@@ -258,7 +335,42 @@ void run_host(Token* tokens, int length, char lwd[])
 
         if (token_count > 0)
         {
+            // Capture stdout + stderr in a temp file, stdin is /dev/null so cat can't steal the keyboard
+            FILE* output = tmpfile(); // Stores our output
+            int null_fd = open("/dev/null", O_RDONLY); // Special empty file
+
+            fflush(stdout);
+
+            dup2(null_fd, 0);
+            dup2(fileno(output), 1);
+            dup2(fileno(output), 2);
+            close(null_fd);
+
             launch_batch(cmd_tokens, token_count, lwd);
+
+            // Restore the terminal and read files
+            fflush(stdout);
+            dup2(dup(0), 0);
+            dup2(dup(1), 1); 
+            dup2(dup(2), 2);
+            close(dup(0));
+            close(dup(1));
+            close(dup(2));
+
+            // Send each line of output to clients
+            char line[MAX_LINE - 16]; // Leaves room for "OUTPUT :" + "\n"
+            rewind(output);
+
+            while (fgets(line, sizeof(line), output) != NULL)
+            {
+                line[strcspn(line, "\n")] = '\0';
+                snprintf(msg, sizeof(msg), "OUTPUT :%s\n", line);
+                session_broadcast(msg);
+                backlog_add(msg);
+                fprintf(cmd_out, "%s\n", line);
+            }
+
+            fclose(output); // Temp file deletes itself
         }
     }
 
@@ -336,6 +448,10 @@ static void format_output(const Message* msg) // TODO: clean this
     else if (strcmp(cmd, "CMD_REJECTED") == 0)
     {
         printf("\033[31mrejected: %s\033[0m\n", p1);
+    }
+    else if (strcmp(cmd, "OP") == 0)
+    {
+        printf("* %s is now op\n", p0);
     }
     else if (strcmp(cmd, "RPL_WELCOME") == 0)
     {

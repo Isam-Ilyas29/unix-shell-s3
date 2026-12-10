@@ -34,6 +34,8 @@ void session_get_users(char* out);
 
 void session_make_op(const char* nick);
 bool session_is_op(const char* nick);
+int session_transfer_op(const char* nick);
+void session_get_op(char* out);
 
 void session_end(void);
 

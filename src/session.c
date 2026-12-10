@@ -123,6 +123,36 @@ bool session_is_op(const char* nick)
     return res;
 }
 
+int session_transfer_op(const char* nick)
+{
+    int res = -1;
+    pthread_mutex_lock(&lock);
+
+    for (int i = 0; i < MAX_USERS; ++i)
+    {
+        if (users[i] != NULL && strcmp(users[i]->nick, nick) == 0)
+        {
+            res = 0;
+        }
+    }
+    if (res == 0)
+    {
+        strcpy(op, nick);
+    }
+
+    pthread_mutex_unlock(&lock);
+    return res;
+}
+
+void session_get_op(char* out)
+{
+    pthread_mutex_lock(&lock);
+
+    strcpy(out, op);
+
+    pthread_mutex_unlock(&lock);
+}
+
 // Wake every reader so it cleans up its user (host ending the session)
 void session_end(void)
 {
