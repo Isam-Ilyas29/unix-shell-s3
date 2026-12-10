@@ -21,10 +21,6 @@ TCP helper functions to deal with sockets (followed Beej's Guide to Network Prog
 #define ANY_ADDR "0.0.0.0"
 
 
-// Structs and data
-// Fill in sockaddr_in with an IP address and a port
-static int set_socket_addr(struct sockaddr_in* addr, const char* ip, int port);
-
 // Open listening socket
 int tcp_listen(const char* ip, int port);
 

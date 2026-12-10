@@ -1,5 +1,6 @@
 #include "network.h"
 #include "tcp_helpers.h"
+#include "protocol.h"
 
 
 // Host functions
@@ -15,22 +16,56 @@ void run_host(Token* tokens, int length, char lwd[])
     (void)length;
     (void)lwd;
 
-    int listen_fd = tcp_listen(ANY_ADDR, SERVER_PORT);
-    int fd = tcp_accept(listen_fd, NULL);
-    char buf[BUFFER_SIZE];
-    int n;
-    char reply[BUFFER_SIZE];
-    while ((n = tcp_read(fd, buf, sizeof(buf))) > 0)
+    int listen_fd;
+    if ((listen_fd = tcp_listen(ANY_ADDR, SERVER_PORT)) == -1)
     {
-        printf("%.*s", n, buf);
+        return;
+    }
+
+    int fd;
+    if ((fd = tcp_accept(listen_fd, NULL)) == -1)
+    {
+        close(listen_fd);
+        return;
+    }
+
+    Buffer line = {0};
+    char out[MAX_LINE]; // One complete line
+    Message msg; // Parsed fields of completed line
+    char reply[BUFFER_SIZE];
+    size_t len;
+    int status;
+
+    while ((status = read_line(fd, &line, out, sizeof(out))) == 1)
+    {
+        // Invalid command
+        if (parse_message(out, &msg) == -1)
+        {
+            len = snprintf(reply, sizeof(reply), "ERR_UNKNOWNCOMMAND :bad message\n");
+        }
+        else
+        {
+            print_msg(&msg);
+            len = snprintf(reply, sizeof(reply), "NOTICE :got %s\n", msg.command);
+        }
 
         // Write back
-        size_t len = snprintf(reply, sizeof(reply), "NOTICE :got %d bytes\n", n);
         if (tcp_write(fd, reply, &len) == -1)
         {
             break;
         }
     }
+
+    // Report why loop ended
+    if (status == 0)
+    {
+        printf("client left\n");
+    }
+    else if (status == -1)
+    {
+        printf("bad line or connection error\n");
+    }
+
     close(fd);
     close(listen_fd);
 }
