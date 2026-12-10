@@ -140,6 +140,38 @@ void session_end(void)
     pthread_mutex_unlock(&lock);
 }
 
+//Backlog/history (not "true" real-time, but close enough considering time constraint of this project)
+static char backlog[BACKLOG_LINES][MAX_LINE];
+static int backlog_next = 0;
+static int backlog_count = 0;
+static pthread_mutex_t backlog_lock = PTHREAD_MUTEX_INITIALIZER;
+
+void backlog_add(const char* line)
+{
+    pthread_mutex_lock(&backlog_lock);
+
+    snprintf(backlog[backlog_next], MAX_LINE, "%s", line);
+    backlog_next = (backlog_next + 1) % BACKLOG_LINES; // Wrapping
+    if (backlog_count < BACKLOG_LINES) // We want to replace LRU lines
+    {
+        backlog_count++;
+    }
+
+    pthread_mutex_unlock(&backlog_lock);
+}
+
+void backlog_send(int fd)
+{
+    pthread_mutex_lock(&backlog_lock);
+
+    int start = (backlog_next - backlog_count + BACKLOG_LINES) % BACKLOG_LINES;
+    for (int i = 0; i < backlog_count; ++i)
+    {
+        send_msg(fd, backlog[(start + i) % BACKLOG_LINES]);
+    }
+
+    pthread_mutex_unlock(&backlog_lock);
+}
 
 // Command queue (producer-consumer)
 static Command circular_queue[QUEUE_SIZE]; // Circular buffer (prevents shifting)

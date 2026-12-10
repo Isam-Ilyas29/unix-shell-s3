@@ -12,6 +12,7 @@ _
 
 #define MAX_USERS 4
 #define QUEUE_SIZE 8 // Seems reasonable
+#define BACKLOG_LINES 10
 
 typedef struct
 {
@@ -35,6 +36,11 @@ void session_make_op(const char* nick);
 bool session_is_op(const char* nick);
 
 void session_end(void);
+
+
+// Backlog/history
+void backlog_add(const char* line);
+void backlog_send(int fd);
 
 
 // Tracks circular_queue of commands where readers + host can push, whilst executor pops
