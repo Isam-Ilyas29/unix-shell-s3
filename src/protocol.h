@@ -7,9 +7,7 @@ _
 
 #include <stddef.h>
 
-#define MAX_LINE 1024
-#define MAX_PARAMETERS 6 // Will never need more than 6 under the current protocol
-
+#include "constants.h"
 
 typedef struct
 {
@@ -19,7 +17,6 @@ typedef struct
 } Buffer;
 
 int read_line(int fd, Buffer* line, char* out, size_t len);
-
 
 typedef struct
 {
@@ -31,7 +28,6 @@ typedef struct
 } Message;
 
 int parse_message(const char* line, Message* msg);
-
 
 // Helper
 void send_msg(int fd, char* data);

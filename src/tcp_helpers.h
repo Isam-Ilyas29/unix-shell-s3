@@ -2,8 +2,8 @@
 TCP helper functions to deal with sockets (followed Beej's Guide to Network Programming Using Internet Sockets)
 */
 
-#ifndef _NETWORK_H_
-#define _NETWORK_H_
+#ifndef _TCP_HELPERS_H_
+#define _TCP_HELPERS_H_
 
 #include <sys/types.h>
 #include <sys/socket.h>
@@ -15,11 +15,7 @@ TCP helper functions to deal with sockets (followed Beej's Guide to Network Prog
 #include <stdio.h>
 #include <stdlib.h>
 
-#define BUFFER_SIZE 1024
-#define SERVER_PORT 12000
-#define BACKLOG 10
-#define ANY_ADDR "0.0.0.0"
-
+#include "constants.h"
 
 // Open listening socket
 int tcp_listen(const char* ip, int port);

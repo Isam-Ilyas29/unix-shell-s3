@@ -8,8 +8,7 @@
 #include <stdio.h>
 #include <stdbool.h>
 
-#define BOX_WIDTH 28 // Characters inside a vote box
-
+#include "constants.h"
 
 // Voting
 void vote_open(int ID, const char* cmd, const char* proposer, int need);

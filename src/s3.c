@@ -1,7 +1,8 @@
 #include "s3.h"
 
 #include "stack.h"
-#include "network.h"
+#include "host.h"
+#include "client.h"
 
 
 /// Builds a NULL-terminated argv from a token object

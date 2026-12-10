@@ -10,10 +10,7 @@ _
 #include <pthread.h>
 #include <stdbool.h>
 
-#define MAX_USERS 4
-#define VOTE_TIME 10 // Seconds
-#define QUEUE_SIZE 8 // Seems reasonable
-#define BACKLOG_LINES 10
+#include "constants.h"
 
 typedef struct
 {
@@ -22,7 +19,6 @@ typedef struct
     int colour; // Terminal uses ANSI code
     Buffer line; // User's personal read buffer
 } User;
-
 
 int session_add(User* u);
 void session_remove(User* u);
@@ -44,11 +40,9 @@ int session_get_count();
 
 void session_end(void);
 
-
 // Backlog/history
 void backlog_add(const char* line);
 void backlog_send(int fd);
-
 
 // Tracks circular_queue of commands where readers + host can push, whilst executor pops
 typedef struct

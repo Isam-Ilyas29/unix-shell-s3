@@ -7,11 +7,7 @@
 #include <stdio.h>
 #include <assert.h>
 
-#define MAX_LINE 1024
-#define MAX_TOKEN_LEN MAX_LINE
-#define MAX_ARGS 128
-#define MAX_PROMPT_LEN 256
-
+#include "constants.h"
 
 bool has_char(int val, char arr[], int length);
 

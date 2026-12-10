@@ -14,11 +14,7 @@
 
 #include "tokeniser.h"
 
-///Constants for array sizes, defined for clarity and code readability
-#define MAX_LINE 1024
-#define MAX_TOKEN_LEN MAX_LINE
-#define MAX_ARGS 128
-#define MAX_PROMPT_LEN 256
+#include "constants.h"
 
 ///Enum for readable argument indices (use where required)
 enum ArgIndex
